@@ -1,28 +1,64 @@
 (() => {
   const nativeFetch = window.fetch.bind(window);
   const BASE = new URL('./', document.baseURI).href;
+  const LOCAL_LOGO = './logo.png?v=4';
+  const NEW_TG = 'https://t.me/veer_free_batch';
+  const NEW_WA = 'https://whatsapp.com/channel/0029Vb9AN1hHltYJ44mLbw1R';
 
   let corePromise = null;
   let mapPromise = null;
   const chunkCache = new Map();
   const MAX_CACHED_CHUNKS = 3;
 
+  function cleanJsonText(txt) {
+    return txt
+      .replace(/https?:\/\/i\.ibb\.co\/jk6vt5By\/1790267464720\.png/gi, LOCAL_LOGO)
+      .replace(/https?:\/\/cdn\.phototourl\.com\/member\/2026-09-25-ade7794f-b531-4bab-ad0d-42fcf268714b\.jpg/gi, LOCAL_LOGO)
+      .replace(/https?:\/\/t\.me\/RAJNISHPRIME/gi, NEW_TG)
+      .replace(/https?:\/\/whatsapp\.com\/channel\/0029VbDI4yFK5cDHjEHcNk16/gi, NEW_WA)
+      .replace(/RAJNISH PRIME/g, 'VEER PRIME')
+      .replace(/Rajnish Prime/g, 'Veer Prime');
+  }
+
+  async function resilientJsonFetch(url, retries = 3, timeoutMs = 15000) {
+    let lastErr;
+    for (let i = 0; i < retries; i++) {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const res = await nativeFetch(url, {
+          cache: 'default',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const txt = await res.text();
+        return JSON.parse(cleanJsonText(txt));
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        lastErr = err;
+        if (i < retries - 1) await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+      }
+    }
+    throw lastErr || new Error('Network error');
+  }
+
   function loadCore() {
     if (!corePromise) {
-      corePromise = nativeFetch(BASE + 'core_batches.json').then((r) => {
-        if (!r.ok) throw new Error('HTTP ' + r.status + ' loading core_batches.json');
-        return r.json();
-      }).catch((e) => { corePromise = null; throw e; });
+      corePromise = resilientJsonFetch(BASE + 'core_batches.json?v=4').catch((e) => {
+        corePromise = null;
+        throw e;
+      });
     }
     return corePromise;
   }
 
   function loadTopicMap() {
     if (!mapPromise) {
-      mapPromise = nativeFetch(BASE + 'topic_chunk_map.json').then((r) => {
-        if (!r.ok) throw new Error('HTTP ' + r.status + ' loading topic_chunk_map.json');
-        return r.json();
-      }).catch((e) => { mapPromise = null; throw e; });
+      mapPromise = resilientJsonFetch(BASE + 'topic_chunk_map.json').catch((e) => {
+        mapPromise = null;
+        throw e;
+      });
     }
     return mapPromise;
   }
@@ -34,11 +70,10 @@
       chunkCache.set(chunkName, p);
       return p;
     }
-    const p = nativeFetch(BASE + chunkName).then((r) => {
-      if (!r.ok) throw new Error('HTTP ' + r.status + ' loading ' + chunkName);
-      return r.json();
-    }).catch((e) => { chunkCache.delete(chunkName); throw e; });
-
+    const p = resilientJsonFetch(BASE + chunkName).catch((e) => {
+      chunkCache.delete(chunkName);
+      throw e;
+    });
     chunkCache.set(chunkName, p);
     if (chunkCache.size > MAX_CACHED_CHUNKS) {
       const oldest = chunkCache.keys().next().value;
@@ -79,21 +114,14 @@
       const search = (searchParams.get('search') || '').trim();
       const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
       const limit = Math.max(1, parseInt(searchParams.get('limit') || '48', 10) || 48);
-
       const filtered = allTests.filter((t) => {
         const bMatch = !batchId || t.batchId === batchId || t._batchId === batchId;
         return bMatch && matchSearch(t, search);
       });
-
       const totalTests = filtered.length;
       const totalPages = Math.max(1, Math.ceil(totalTests / limit));
       const start = (page - 1) * limit;
-      return jsonResp({
-        tests: filtered.slice(start, start + limit),
-        totalTests,
-        totalPages,
-        page
-      });
+      return jsonResp({ tests: filtered.slice(start, start + limit), totalTests, totalPages, page });
     }
 
     if (pathname.startsWith('/api/proxy/batches/')) {
@@ -101,19 +129,16 @@
       const core = await loadCore();
       const bdata = (core.batchesById || {})[batchId];
       if (!bdata) return jsonResp({ error: true, status: 404, message: 'Batch not found' }, 404);
-
       const subjects = bdata.subjects || [];
       const groupsBySubject = bdata.groupsBySubject || {};
       const allTopics = bdata.topics || [];
       const pdfSet = new Set(bdata.pdfTopicIds || []);
-
       const tab = searchParams.get('tab') || 'topics';
       const reqSubjectId = searchParams.get('subjectId') || '';
       const reqGroupId = searchParams.get('groupId') || '';
       const search = (searchParams.get('search') || '').trim();
       const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
       const limit = Math.max(1, parseInt(searchParams.get('limit') || '36', 10) || 36);
-
       const unwrappedSubject = bdata.unwrappedSubject || (subjects.length === 1 ? subjects[0] : null);
       const activeSubjectId = reqSubjectId || (unwrappedSubject ? unwrappedSubject.id : '');
       const groups = activeSubjectId ? (groupsBySubject[activeSubjectId] || []) : [];
@@ -127,39 +152,23 @@
         if (activeSubjectId) {
           const activeSub = subjects.find((s) => s.id === activeSubjectId);
           list = list.filter((t) =>
-            t._subjectId === activeSubjectId ||
-            t.subjectId === activeSubjectId ||
-            (activeSub && t.subjectTitle === activeSub.title)
+            t._subjectId === activeSubjectId || t.subjectId === activeSubjectId || (activeSub && t.subjectTitle === activeSub.title)
           );
         }
         if (activeGroupId) {
           const activeGrp = groups.find((g) => g.id === activeGroupId);
           list = list.filter((t) =>
-            t._groupId === activeGroupId ||
-            t.groupId === activeGroupId ||
-            (activeGrp && t.groupTitle === activeGrp.title)
+            t._groupId === activeGroupId || t.groupId === activeGroupId || (activeGrp && t.groupTitle === activeGrp.title)
           );
         }
       }
-
-      if (search) {
-        list = list.filter((t) => matchSearch(t, search));
-      }
-
+      if (search) list = list.filter((t) => matchSearch(t, search));
       const totalTopics = list.length;
       const totalPages = Math.max(1, Math.ceil(totalTopics / limit));
       const start = (page - 1) * limit;
-
       return jsonResp({
-        batch: bdata.batch,
-        unwrappedSubject,
-        unwrappedGroup,
-        subjects,
-        groups,
-        topics: list.slice(start, start + limit),
-        page,
-        totalPages,
-        totalTopics
+        batch: bdata.batch, unwrappedSubject, unwrappedGroup, subjects, groups,
+        topics: list.slice(start, start + limit), page, totalPages, totalTopics
       });
     }
 
@@ -171,13 +180,11 @@
       const items = Array.isArray(parsed.items) ? parsed.items : [];
       const [core, tmap] = await Promise.all([loadCore(), loadTopicMap()]);
       const meta = core.meta || { batchQuestionsKey: 'questions', isArray: false };
-
       const neededChunks = [...new Set(items.map((x) => tmap[x.topicId]).filter(Boolean))];
       const loadedChunks = {};
       for (const cn of neededChunks) {
         try { loadedChunks[cn] = await loadChunk(cn); } catch {}
       }
-
       const out = [];
       for (const it of items) {
         const cn = tmap[it.topicId];
@@ -187,8 +194,7 @@
         if (q) out.push(q);
       }
       if (meta.isArray) return jsonResp(out);
-      const key = meta.batchQuestionsKey || 'questions';
-      return jsonResp({ [key]: out });
+      return jsonResp({ [meta.batchQuestionsKey || 'questions']: out });
     }
 
     if (pathname.startsWith('/api/proxy/topics/')) {
@@ -219,4 +225,6 @@
     }
     return nativeFetch(resource, init);
   };
+
+  loadCore().catch(() => {});
 })();
